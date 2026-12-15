@@ -131,7 +131,7 @@ function build(f){
  for(let s of [-1,1]){
  block(0,17.4*s,53.6,.8,2.4);block(26.4*s,0,.8,34,2.4);
  for(let t of [-1,1]){
- doors.push([s*24.8,t*11],[s*5,t*15.9],[s*11.4,t*5.8],[s*16,t*2],[s*8.2,t*11.8]);
+ doors.push([s*24.8,t*11],[s*5,t*15.9]);
  if(!f){
  block(9.7*s,12*t,.58,10,1.9);block(11.35*s,7*t,3.8,.52,1.78);
  block(5.3*s,3.95*t,.93,.93,1.75,'column');block(7.85*s,13.6*t,.79,.79,.58,'pot');
@@ -418,12 +418,13 @@ function climb(){
  let [x,y]=s;storage[deck]={kits,scars};
  resetEffects();let incoming=[...mobs,...arrivals.map(o=>o.e)].sort((a,b)=>hypot(a.x-x,a.y-y)-hypot(b.x-x,b.y-y));
  room(1-deck);({kits,scars}=storage[deck]);mobs=[];bolts=[];particles=[];shots=[];pops=[];P.inv=max(P.inv,hard?.44:1.12);P.dash=0;lift=.42;travel=1;P.dir=0;
- arrivals=incoming.map((e,i)=>({e,t:time+(hard?.66:1.55)+i*(hard?.074:.32),x,y}));
+ arrivals=incoming.map((e,i)=>({e,t:time+(hard?.66:1.55)+i*(hard?.074:.32)+min(6,hypot(e.x-x,e.y-y)/e.speed),x,y})).sort((a,b)=>a.t-b.t);
  tone(82,36,.48,.66);tone(360,620,.43,.17,'triangle');tone(630,75,.63,.34,'noise')
 }
 function transit(dt){
  lift=max(0,lift-dt);if(!nearSteps())travel=0;else if(!travel&&stairs.some(([x,y])=>abs(P.x-x)<1.3&&abs(P.y-y)<1.22))climb();
- while(arrivals.length&&arrivals[0].t<=time){let {e,x,y}=arrivals.shift();e.x=x+rnd(-.5,.5);e.y=y+rnd(-.65,.65);e.wind=0;e.burst=0;e.push=0;e.nextRoute=0;e.cast=null;e.rush=0;e.atk=.6;mobs.push(e)}
+ while(arrivals.length&&arrivals[0].t<=time){let {e,x,y}=arrivals.shift();let exits=[[x,y-1.65],[x,y+1.65],[x-1.65,y],[x+1.65,y]].filter(([u,v])=>clear(u,v,e.r)&&hypot(u-P.x,v-P.y)>=1.5);
+ [e.x,e.y]=pick(exits.length?exits:[[x,y]]);e.wind=0;e.burst=0;e.push=0;e.nextRoute=0;e.cast=null;e.rush=0;e.atk=.6;mobs.push(e)}
 }
 let prevCell=-1;
 function navigation(){
@@ -547,7 +548,7 @@ function bossHUD(){
 }
 function crowdCap(){
  let normal=hard?min(limit*2,ceil(11*Math.pow(1.057,min(45,wave)))):min(limit,6+ceil(wave*1.25));
- return wave>30?ceil(normal*(slow?1.2:1.5)):normal
+ return (wave>30?ceil(normal*(slow?1.2:1.5)):normal)+(wave%10===0?1:0)
 }
 function batchSize(k){
  if(wave<=30)return 1;
@@ -555,10 +556,22 @@ function batchSize(k){
  if(k===5||k===8)return random()<.4?2:1;
  return 1
 }
+function entryPoint(){
+ // Prefer nearby offscreen entrances. Occupied doors are last in line for a batch.
+ let zoom=max(H/21,W/32,min(W/14,H/16.3)),options=[];
+ for(let point of doors){
+ let [x,y]=point,d=hypot(x-P.x,y-P.y);
+ if(d<14||!clear(x,y,.55))continue;
+ let visible=abs(x-camX)<W/(2*zoom)+1.35&&abs(y-camY)<H/(2*zoom)+1.35;
+ let busy=mobs.some(e=>abs(x-e.x)<1.25&&abs(y-e.y)<1.25);
+ options.push({point,score:d+(visible?60:0)+(busy?120:0)})
+ }
+ options.sort((a,b)=>a.score-b.score);
+ return pick(options.slice(0,4).filter(o=>o.score<options[0].score+6)).point
+}
 function spawnWave(boss=false,extra=-1){
  if(!boss&&mobs.length+arrivals.length>=crowdCap())return;
- let choices=doors.filter(([x,y])=>hypot(x-P.x,y-P.y)>(hard?5.8:7)&&hypot(x-P.x,y-P.y)<(hard?15:19)&&clear(x,y,.55));
- let [x,y]=pick(choices.length?choices:doors.filter(([x,y])=>clear(x,y,.55))),v=random();
+ let [x,y]=entryPoint(),v=random();
  let k=boss?4:extra>=0?extra:wave>=6&&v<.058?8:wave>=4&&v<.13?5:wave>=3&&v<.22?7:wave>=3&&v<.35?3:wave>=2&&v<.49?2:wave>=2&&v<.61?6:v>.83?1:0;
  if((k===5||k===8)&&mobs.filter(e=>e.kind===k).length>=(wave>30?(hard?5:3):(hard?3:2)))k=0;
  spawn(x,y,k);
@@ -616,24 +629,33 @@ function ricochet(x,y,a,length,bounces,pierce,phase,amount,width=.18){
  a+=bend
  }
  }
+ const cap=gun===1&&pierce?shotgunLimit():Infinity;
  let hits=0,u=cos(a),v=sin(a),first=null;
  for(let turn=0;turn<=bounces;turn++){
  let wall=phase?80:ray(x,y,u,v,80),bound=min((u>0?26-x:-26-x)/(u||1e-9),(v>0?17-y:-17-y)/(v||1e-9));
  if(abs(u)<1e-8)bound=(v>0?17-y:-17-y)/v;if(abs(v)<1e-8)bound=(u>0?26-x:-26-x)/u;
- let d=min(wall,bound,length),nearest=null;
+ let d=min(wall,bound,length),nearest=null,ordered=cap===Infinity?null:[];
  if(d<=.001)break;
  for(let e of mobs){
  if(e.hp<=0)continue;
  let dx=e.x-x,dy=e.y-y,q=dx*u+dy*v;
  if(q<0||q>d||abs(dx*v-dy*u)>e.r+width)continue;
  if(!pierce){nearest=e;d=q;continue}
+ if(ordered){ordered.push({e,d:q});continue}
  if(!first||q<first.d)first={e,d:q};hurtMob(e,amount,atan2(v,u));hits++
+ }
+ if(ordered){
+ ordered.sort((a,b)=>a.d-b.d);first=ordered[0];
+ for(let hit of ordered){
+ hurtMob(hit.e,amount,atan2(v,u));
+ if(++hits===cap){d=hit.d;break}
+ }
  }
  if(nearest){hurtMob(nearest,amount,atan2(v,u));hits++}
  if(first&&evo.rail){blast(first.e.x,first.e.y,2.36,amount*.84,inks[1]);first=null}
  let X=x+d*u,Y=y+d*v;
  trace(x,y,X,Y,inks[gun],gun===1?.118:.055,gun===1?.21:.115);
- if(nearest||turn===bounces||d>=length-.001)break;
+ if(hits>=cap||nearest||turn===bounces||d>=length-.001)break;
  sparks(X,Y,8,inks[gun]);length-=d;
  let vertical=abs(X)>25.999||(!phase&&blocks.some(b=>Y>=b.t-.001&&Y<=b.b+.001&&(abs(X-b.l)<.002||abs(X-b.r)<.002)));
  if(vertical)u=-u;else v=-v;
@@ -650,9 +672,18 @@ function cone(x,y,a,hot){
  if(e.hp<=0||q<0||d>P.range+e.r||side>q*Math.tan(spread)+e.r+.12||ray(x,y,dx/d,dy/d,d)<d-.01)continue;
  targets.push({e,d,dx,dy,side,q})
  }
+ const depth=hot?Infinity:evo.dart?1:shotgunLimit();
  targets.sort((a,b)=>a.d-b.d);
  for(let {e,d,dx,dy,side,q} of targets){
- if(evo.dart&&hits&&targets.some(t=>t.d<d&&abs(t.dx*dy-t.dy*dx)/d<t.e.r))continue;
+ // Each direction in the buckshot fan has its own depth, so adjacent targets still get hit.
+ if(!hot&&depth!==Infinity&&hits>=depth){
+ let ahead=0;
+ for(let t of targets){
+ if(t.d>=d)break;
+ if(t.dx*dx+t.dy*dy>0&&abs(t.dx*dy-t.dy*dx)/d<t.e.r&&++ahead>=depth)break
+ }
+ if(ahead>=depth)continue
+ }
  let mult=hot?1:clamp(1-(d-4.5)*.105,.49,1);
  if(evo.laser&&side<e.r+.05*q)mult*=2.1;
  hurtMob(e,hitPower()*mult,atan2(dy,dx),hot);hits++
@@ -1035,7 +1066,7 @@ function statsPanel(x,y,k){
  let xx=14+i*100,yy=61+j*23;textAt(label,xx,yy,12.5,'#c8cec9','left','Arial',500);
  textAt(val,xx+89,yy,14,ink,'right','Arial',800,86-c.measureText(label).width)
  }
- row(0,0,'공격력',hitPower()+(P.shots>1?'×2':''));row(1,0,'관통',evo.phase?'벽 관통':gun===1||evo.ap?'무제한':'없음');
+ row(0,0,'공격력',hitPower()+(P.shots>1?'×2':''));row(1,0,evo.phase?'벽 관통':'관통',usesPierceSkill()?shotgunLabel():evo.ap?'무제한':'없음');
  row(0,1,'초당 발사',(1/period()).toFixed(1));row(1,1,'방어',Math.round(P.armor*100)+'%');
  row(0,2,'이동 속도',P.speed.toFixed(1));row(1,2,gun===2?'화상 / 초':'재장전',gun===2?Math.round(P.power*P.damageMult*(.51+P.ember*.14)):P.load.toFixed(2)+'s');
  c.restore()
@@ -1107,6 +1138,7 @@ function mini(k){
  let u=W<720?1.55:min(3.28,k*3.1),xx=W-min(38,W/k*.035)*k-52*u,yy=82*k;
  c.save();c.translate(xx,yy);c.scale(u,u);rect(c,0,0,52,34,'#050c12bb');c.translate(26,17);
  for(let b of blocks)rect(c,b.l,b.t,b.w,b.h,'#ada599a8');
+ for(let [x,y] of doors){let side=abs(x)>24;rect(c,x-(side?.22:1),y-(side?1:.22),side?.44:2,side?2:.44,'#ff8066')}
  for(let [x,y] of stairs){rect(c,x-1.5,y-1.5,3,3,'#eeb566');line(c,x-1,y+.9,x+1,y-.9,'#382216',.45)}
  for(let m of mobs)circle(c,m.x,m.y,m.kind===4?1.5:.69,m.kind===4?bossColors[m.variant]:m.veteran?'#ffbd48':'#ff6145');for(let o of kits){rect(c,o.x-1.2,o.y-.35,2.4,.7,'#55ffae');rect(c,o.x-.35,o.y-1.2,.7,2.4,'#55ffae')}
  c.translate(P.x,P.y);c.rotate(P.a);poly(c,[2.45,0,-1.1,-1.32,-.63,0,-1.1,1.32],'#9affff');c.restore();
@@ -1125,7 +1157,7 @@ function home(){
 }
 function start(){
  endless=selectedEndless;bossOrder=shuffleBosses(lastBoss);lastBoss=bossOrder[0];rewardId=-1;enemyRoll=0;
- initSound();reset();spawn(5.4,-2.33);spawn(-6,3);spawn(1,-7);kits.push({x:-3.35,y:-2.4});tone(110,340,.32,.34,'triangle');gun=3;P.ammo=P.cap=12;P.range=12;P.spread=0;started=true;clearMusic();setMode("play")
+ initSound();reset();for(let i=0;i<3;i++)spawnWave(false,0);kits.push({x:-3.35,y:-2.4});tone(110,340,.32,.34,'triangle');gun=3;P.ammo=P.cap=12;P.range=12;P.spread=0;started=true;clearMusic();setMode("play")
 }
 function equip(i){
  if(gun!==3||wave!==1)return;
@@ -1167,10 +1199,15 @@ const colors=['#e7bf7b','#86d5e9','#ff896b','#a59efa','#88d5b9','#f18ca1'];
 const row=(id,icon,color,name,desc,apply,ok=true)=>({id,icon,color:colors[color],name,desc,apply,ok});
 function icon(id){return '<svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="'+ICON[id]+'"/></svg>'}
 const rank=id=>ranks[id]||0;
+const usesPierceSkill=()=>gun===1||(gun===0&&!evo.dart);
+const skillMax=id=>id==='pierce'?3:maxRank();
+const shotgunLimit=(level=rank('pierce'))=>level>=skillMax('pierce')?Infinity:3+level;
+const shotgunLabel=(level=rank('pierce'))=>shotgunLimit(level)===Infinity?'무제한':shotgunLimit(level)+'명';
 function skills(){
  let mag=gun===4?(evo.drum?20:6):2;
  return [
- gun===4?row('raw','guide',4,'정밀유도탄','적 방향으로 탄도 소폭 보정 · 유도 강도 증가',()=>P.guide++):row('raw','power',2,'고관통탄','공격력 +22%',()=>P.damageMult*=1.22),
+ gun===4?row('raw','guide',4,'정밀유도탄','적 방향으로 탄도 소폭 보정 · 유도 강도 증가',()=>P.guide++):row('raw','power',2,gun===1?'강화 슬러그':gun===0?'강화 산탄':'고관통탄','공격력 +22%',()=>P.damageMult*=1.22),
+ row('pierce','slug',1,'관통 강화',(gun===0?'산탄 진행 방향마다 ':'슬러그 한 발당 ')+shotgunLabel()+' → '+shotgunLabel(rank('pierce')+1),()=>{},usesPierceSkill()),
  row('cycle','reload',1,'전술 재장전','재장전 시간 14% 단축',()=>P.load*=.86),
  row('mag','mag',0,'대용량 탄창','장탄 수 +'+mag,()=>P.cap+=mag),
  row('pace','shock',3,'속사 훈련','발사 간격 9% 단축',()=>P.rate*=.91),
@@ -1186,12 +1223,12 @@ function skills(){
  row('scope','impact',0,'정밀 조준','사거리 +1.5m · 공격력 +8%',()=>{P.range+=1.5;P.damageMult*=1.08}),
  row('crit','star',2,'급소 포착','치명타 확률 +7%p · 피해 2배',()=>P.crit+=.07),
  row('force','frost',3,'저지탄','명중 시 0.65초 감속 · 감속률 +8%p',()=>P.bleed++)
- ].filter(o=>o.ok&&rank(o.id)<maxRank())
+ ].filter(o=>o.ok&&rank(o.id)<skillMax(o.id))
 }
 function evolutionPool(){
  let defs=[
- [['dart','blade',2,'플레체탄','관통 없이 앞줄을 강타 · 피해 2배'],['bird','fan',0,'버드샷','탄 수 2배 · 벽에서 튕김 · 기본 피해 ×0.75'],['laser','power',5,'레이저','좁은 부채꼴로 집중 · 중앙 피해 ×2.1']],
- [['twin','twin',1,'더블배럴','슬러그 두 발을 동시에 발사'],['phase','slug',3,'철갑탄','맵 끝까지 모든 벽과 적을 관통'],['tungsten','ric',0,'텅스텐','벽이나 맵 경계에서 3회 도탄']],
+ [['dart','blade',2,'플레체탄','관통 강화 무효 · 앞줄에 피해 2배'],['bird','fan',0,'버드샷','탄 수 2배 · 벽에서 튕김 · 기본 피해 ×0.75'],['laser','power',5,'레이저','좁은 부채꼴로 집중 · 중앙 피해 ×2.1']],
+ [['twin','twin',1,'더블배럴','슬러그 두 발을 동시에 발사'],['phase','slug',3,'철갑탄','맵 끝까지 벽 관통 · 적 관통 수는 유지'],['tungsten','ric',0,'텅스텐','벽이나 맵 경계에서 3회 도탄']],
  [['ground','trail',2,'불길의 흔적','발밑에 3초간 남는 불길로 지속 피해'],['reverse','twin',3,'쌍룡','앞뒤 양방향에 동시에 화염 분사'],['burst','nova',0,'용의 심장','불길 끝에서 폭발하며 주변에 화상']],
  [],
  [['drum','drum',4,'머신거너','100발 드럼 기관총 · 탄창 강화당 +20발 · 연사 가속'],['tube','nova',0,'하부 유탄','15~20초마다 적을 향해 자동 폭발 공격'],['ap','ric',1,'철갑탄','적을 관통하고 벽에서 한 번 도탄']]
@@ -1232,29 +1269,31 @@ function displayCards(options,kind){
  let reward=rewards[rewardId];$('confirm').disabled=true;$('confirm').textContent='카드를 선택하세요';
  $('reward').innerHTML=elite&&reward?icon(reward[3])+'<span>'+(wave<=50?'자동 획득':'보유 중')+'　'+reward[0]+'　·　'+reward[1]+'초마다 '+reward[2]+'</span>':'';
  $('reward').style.color=elite?bossColors[rewardId]:'';
- dialog(load?'ARMORY':elite?'BOSS REWARD':'WAVE '+pad(wave)+'   /   CLEAR',load?'주 무기 선택':elite?(options[0].item?'보급품 선택':names[gun]+' 진화'):'전투 기술 선택',load?'이번 전투가 끝날 때까지 선택한 무기를 사용합니다.':elite?(options[0].item?'보스를 처치했습니다. 보급품을 선택하세요.':'공격력 +29%와 함께 적용할 진화를 고르세요.'):'카드를 고르고 확정하면 다음 웨이브가 시작됩니다.','');
+ dialog(load?'ARMORY':elite?'BOSS REWARD':'WAVE '+pad(wave)+'   /   CLEAR',load?'주 무기 선택':elite?(options[0].item?'보급품 선택':names[gun]+' 진화'):'전투 기술 선택',load?'이번 전투가 끝날 때까지 선택한 무기를 사용합니다.':elite?(options[0].item?'보스를 처치했습니다. 보급품을 선택하세요.':'공격력 +29%와 함께 적용할 진화를 고르세요.'):(mobs.length+arrivals.length?'남은 적 '+(mobs.length+arrivals.length)+'명 · 확정하면 전투를 이어갑니다.':'카드를 고르고 확정하면 다음 웨이브가 시작됩니다.'),'');
  choice=options;let used=new Set(),symbols=new Set();for(let o of options){
  if(used.has(o.color))o.color=colors.find(c=>!used.has(c));used.add(o.color);
  if(symbols.has(o.icon))o.icon=['star','reserve','renew'].find(k=>!symbols.has(k));symbols.add(o.icon)
  }
  options.forEach((o,i)=>{let el=document.createElement('button');el.style.cssText='--accent:'+o.color;
- el.innerHTML='<div class="rank"><small>0'+(i+1)+'</small><span>'+(load?['SPREAD','PIERCE','BURN','AUTO'][i]:o.item?'SUPPLY':elite?'EVOLUTION':'TACTICS')+'</span></div><div class="sigil">'+icon(o.icon)+'</div><b>'+o.name+'</b><div class="desc">'+o.desc+'</div><div class="grade">'+(load?'선택 후 고정':o.item?'일회용':elite?(endless&&gunLevel[gun]>=5?'무한 진화  '+(gunLevel[gun]+1)+' / 10':'고유 진화'):'LV. '+(rank(o.id)+1)+' / '+maxRank())+'</div>';
+ el.innerHTML='<div class="rank"><small>0'+(i+1)+'</small><span>'+(load?['SPREAD','PIERCE','BURN','AUTO'][i]:o.item?'SUPPLY':elite?'EVOLUTION':'TACTICS')+'</span></div><div class="sigil">'+icon(o.icon)+'</div><b>'+o.name+'</b><div class="desc">'+o.desc+'</div><div class="grade">'+(load?'선택 후 고정':o.item?'일회용':elite?(endless&&gunLevel[gun]>=5?'무한 진화  '+(gunLevel[gun]+1)+' / 10':'고유 진화'):'LV. '+(rank(o.id)+1)+' / '+skillMax(o.id))+'</div>';
  el.setAttribute('aria-pressed','false');cardButtons.push(el);el.onclick=ev=>{let t=performance.now();if(ev.detail>0&&pending===i&&t-lastTouch<430){confirmCard();return}highlightCard(i);lastTouch=ev.detail?t:-1e5};$('cards').append(el)});
  tone(440,880,.36,.25,'triangle')
 }
 function finishWave(){
  if(mode!=='play'||(wave%10===0&&!clearedBoss))return;
- mobs=[];arrivals=[];particles=[];bolts=[];shots=[];pops=[];shake=hurt=frozen=0;resetEffects();
+ // Preserve live enemies and pending stair arrivals while the cards pause simulation.
+ particles=[];bolts=[];shots=[];pops=[];shake=hurt=frozen=0;resetEffects();
  P.hp=min(P.max,P.hp+P.regen);P.dash=P.cd=P.reload=0;
  if(wave===1&&gun===3){
- displayCards([0,1,2,4].map((g,i)=>row('gun'+g,['buck','slug','flame','rifle'][i],i===3?4:i,names[g],['넓게 퍼지는 강력한 근접 공격','직선상의 적을 모두 관통','불이 붙은 적에게 3초간 지속 피해','30발 탄창 · 빠른 연속 사격'][i],()=>equip(g))),'load')
+ displayCards([0,1,2,4].map((g,i)=>row('gun'+g,['buck','slug','flame','rifle'][i],i===3?4:i,names[g],['넓게 퍼지는 산탄 · 방향당 3명 관통','한 발에 최대 3명 관통 · 강화 가능','불이 붙은 적에게 3초간 지속 피해','30발 탄창 · 빠른 연속 사격'][i],()=>equip(g))),'load')
  }else if(clearedBoss){
  if(!autos.some(o=>o.id===rewardId))autos.push({id:rewardId,next:time+rewards[rewardId][1]});
  displayCards(weaponSkills(),'boss')
  }else{
  let pool=skills(),opts=[];
- if(pool.some(o=>['raw','crit','mag','pace','cycle','scope'].includes(o.id))){
- let o=pick(pool.filter(o=>['raw','crit','mag','pace','cycle','scope'].includes(o.id)));opts.push(o);pool.splice(pool.indexOf(o),1)}
+ let offense=pool.filter(o=>['raw','crit','mag','pace','cycle','scope','pierce'].includes(o.id));
+ if(offense.length){
+ let o=pick(offense);opts.push(o);pool.splice(pool.indexOf(o),1)}
  while(opts.length<3&&pool.length)opts.push(pool.splice(floor(random()*pool.length),1)[0]);
  displayCards([...opts,...supplies()].slice(0,3),'normal')
  }
@@ -1275,7 +1314,7 @@ function dialog(tag,title,desc,button){
  $('resume').innerHTML='<i class="tri"></i>'+button+'<small>ENTER</small>'
 }
 function pause(){if(mode==='play'){setMode('pause');
- $('loadout').innerHTML=[['진화',Object.values(evo).length?Object.keys(evo).map(k=>evo[k]).join(' · '):''],['자동',autos.map(o=>'<i style="color:'+bossColors[o.id]+'">'+rewards[o.id][0]+' '+rewards[o.id][1]+'s</i>').join('')],['전술',Object.entries(ranks).filter(([k])=>P.learned[k]).map(([k,v])=>'<i>'+P.learned[k]+' '+v+'/'+maxRank()+'</i>').join('')]].filter(a=>a[1]).map(a=>'<div><b>'+a[0]+'</b>'+a[1]+'</div>').join('');
+ $('loadout').innerHTML=[['진화',Object.values(evo).length?Object.keys(evo).map(k=>evo[k]).join(' · '):''],['자동',autos.map(o=>'<i style="color:'+bossColors[o.id]+'">'+rewards[o.id][0]+' '+rewards[o.id][1]+'s</i>').join('')],['전술',Object.entries(ranks).filter(([k])=>P.learned[k]).map(([k,v])=>'<i>'+P.learned[k]+' '+v+'/'+skillMax(k)+'</i>').join('')]].filter(a=>a[1]).map(a=>'<div><b>'+a[0]+'</b>'+a[1]+'</div>').join('');
 dialog('WAVE  '+pad(wave),'일시정지',clock(time)+' 생존　·　'+frags+'명 처치','계속하기')}else if(mode==='pause')setMode('play')}
 function gameover(win=false){
  shake=0;let high=time>best;best=max(best,time);bestKills=max(frags,bestKills);try{localStorage.cinderSeconds=best;localStorage.cinderKills=bestKills}catch{}
